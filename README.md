@@ -8,6 +8,8 @@ switch the starter app to SQLite, run the migrations and follow a request to
 Before we start, open [database/migrations](api/database/migrations/). There
 are four files. **How many tables do you expect to see in SQLite?**
 
+[Setup](#start-with-the-code-in-this-repo) · [SQLite](#why-does-switching-to-sqlite-involve-two-files) · [Migrations](#running-migrations) · [Your first request](#make-your-first-request) · [Route exercise](#try-changing-the-url)
+
 ## Start with the code in this repo
 
 You’ll need Git, a terminal, an editor and a running copy of Docker Desktop.
@@ -126,7 +128,33 @@ the application. Look for `laravel::db::migrations!` in [src/app.rs](api/src/app
 then open [build.rs](api/build.rs) to see how Cargo knows to rebuild when
 the migrations folder changes.
 
-For a closer look at one column, [trace a nullable timestamp from SQLite to Rust](api/README.md#how-does-rust-represent-a-nullable-column).
+### How does Rust represent a nullable column?
+
+Open the [users migration](api/database/migrations/0001_01_01_000000_create_users_table.rs)
+and look for the line that lets a user register before verifying their email.
+
+```rust
+table.timestamp("email_verified_at").nullable();
+```
+
+Now find the same field in the [User model](api/src/models/user.rs).
+
+```rust
+pub email_verified_at: Option<Timestamp>,
+```
+
+`Option<Timestamp>` gives Rust two ways to represent the value. An unverified
+user can have `None` here. A verified user has `Some(timestamp)`. In the same
+file, see how `UserFactory::unverified()` sets the field to `None`.
+
+Check what SQLite enforces.
+
+```sh
+docker compose exec api sqlite3 -readonly storage/app/database.sqlite ".schema users"
+```
+
+Compare `email_verified_at` with `email`. The first allows `NULL`. The second
+requires a value and has a unique index.
 
 ## Make your first request
 
@@ -154,13 +182,71 @@ That’s the framework version. Compare it with the CLI version you printed
 at the beginning. The welcome page and the API agree because both read
 `laravel::VERSION`.
 
-**Where does the `/api` prefix come from?** The [route](api/src/routes/api.rs)
-only says `/version`. [Follow the request through the Rust code](api/README.md)
-and try changing the route with a test to guide you.
+## Where does the API prefix come from?
+
+Open [api/src/routes/api.rs](api/src/routes/api.rs). If you’ve used `Route::get()`
+in PHP, the first argument will look familiar.
+
+```rust
+route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
+```
+
+- `"/version"` is the path within the API group.
+- `async ||` starts an asynchronous closure. The empty pair of bars means
+  this handler takes no arguments.
+- `json!` builds a JSON value using the framework’s version constant.
+  `Json(...)` turns that value into an HTTP response.
+
+So why did we request `/api/version`? When the application starts,
+[main.rs](api/src/main.rs) calls `app::configure().run()`. In
+[src/app.rs](api/src/app.rs), look for these lines.
+
+```rust
+.web(routes::web::routes)
+.api(routes::api::routes)
+```
+
+Registering routes with `.api(...)` gives them the default `/api` prefix.
+Ask Laravel which path it registered.
+
+```sh
+docker compose exec api laravel route:list
+```
+
+Look for `GET|HEAD` and `/api/version`. The [web routes](api/src/routes/web.rs)
+register `/` separately. The [welcome handler](api/src/http/handlers/welcome.rs)
+passes the same `laravel::VERSION` to the [React page](api/resources/js/pages/Welcome.tsx)
+through Inertia as `laravelVersion`.
+
+## Try changing the URL
+
+What would happen if you changed `"/version"` to `"/framework"` in
+[api/src/routes/api.rs](api/src/routes/api.rs)? Predict the new URL, make that
+one edit and run the [API test](api/tests/api.rs).
+
+```sh
+docker compose exec api cargo test --test api
+```
+
+The test still requests `/api/version`, so its `.assert_ok()` check should
+fail with a 404. Change the test’s request to `/api/framework` and run it again.
+Leave `.assert_json(...)` alone. You changed only the URL, so the same check
+on the response body should pass.
+
+Restore both paths when you’re done and run the full suite.
+
+```sh
+docker compose exec api cargo test -j 1
+```
+
+The `-j 1` flag limits Cargo to one build job at a time, which helps when
+Docker has little memory available.
+
+## Stop and restart the app
 
 When you’re done, press `Ctrl+C` in the first terminal and run `docker compose stop`.
 Next time, run `docker compose up -d` followed by `docker compose exec api laravel dev`.
 
 ## License
 
-[MIT](LICENSE)
+[Project license (MIT)](LICENSE) · [Starter application license (MIT)](api/LICENSE.md)
