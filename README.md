@@ -2,13 +2,13 @@
 
 I wanted to see how far my PHP instincts would take me in a Laravel Rust
 project. This repo goes with my *Nerding out with Laravel Rust* post. We’ll
-switch the starter app to SQLite, run the migrations and follow a request to
-`GET /api/version`. Docker lets you follow along without installing Rust locally.
+switch the starter app to SQLite, run the migrations and see how two GET
+routes return users as JSON. Docker lets you follow along without installing Rust locally.
 
 Before we start, open [database/migrations](api/database/migrations/). There
 are four files. **How many tables do you expect to see in SQLite?**
 
-[Setup](#start-with-the-code-in-this-repo) · [SQLite](#why-does-switching-to-sqlite-involve-two-files) · [Migrations](#running-migrations) · [Your first request](#make-your-first-request) · [Route exercise](#try-changing-the-url)
+[Setup](#start-with-the-code-in-this-repo) · [SQLite](#why-does-switching-to-sqlite-involve-two-files) · [Migrations](#running-migrations) · [Your first request](#make-your-first-request) · [Handlers](#where-is-the-controller) · [Route exercise](#try-changing-the-url)
 
 ## Start with the code in this repo
 
@@ -52,6 +52,7 @@ can take a few minutes.
 | `config/database.php` | [api/src/config/database.rs](api/src/config/database.rs) |
 | `app/Models/User.php` | [api/src/models/user.rs](api/src/models/user.rs) |
 | `routes/api.php` | [api/src/routes/api.rs](api/src/routes/api.rs) |
+| `app/Http/Controllers/UserController.php` | [api/src/http/handlers/users.rs](api/src/http/handlers/users.rs) |
 
 ## Why does switching to SQLite involve two files?
 
@@ -167,20 +168,37 @@ the HTTP server, queue worker and Vite. The server and Vite listen on
 `0.0.0.0` inside the container so Docker can forward requests on ports
 `8000` and `5173`.
 
-Open [the welcome page](http://localhost:8000/) and look for the Laravel
-version. Then run this in a second terminal.
+Open [the welcome page](http://localhost:8000/) to check the server is ready.
+Then run this in a second terminal from the repo root.
 
 ```sh
-curl -fsS http://localhost:8000/api/version
+curl -fsS http://localhost:8000/api/users
 ```
 
-```json
-{"laravel":"0.7.0"}
+An empty database returns `[]`. The migrations created the tables. If the
+list is empty, run the [default seeder](api/database/seeders/mod.rs) once to
+create sample users, then fetch the list again.
+
+```sh
+docker compose exec api laravel db:seed
+curl -fsS http://localhost:8000/api/users
 ```
 
-That’s the framework version. Compare it with the CLI version you printed
-at the beginning. The welcome page and the API agree because both read
-`laravel::VERSION`.
+Find the `id` of a user in the array and use it in the next request. Here
+I’m using `1`.
+
+```sh
+curl -fsS http://localhost:8000/api/users/1
+```
+
+You’ll see a single JSON object with the same six fields as the matching
+list item. Both routes return `id`, `name`, `email`, `email_verified_at`,
+`created_at` and `updated_at`. The [User model](api/src/models/user.rs) marks `password` and
+`remember_token` with `#[serde(skip)]`. Rust’s `pub` controls access from
+other modules. Serde controls which fields appear in JSON.
+
+These examples use public routes and include email addresses. Use test data
+while following along.
 
 ## Where does the API prefix come from?
 
@@ -188,16 +206,11 @@ Open [api/src/routes/api.rs](api/src/routes/api.rs). If you’ve used `Route::ge
 in PHP, the first argument will look familiar.
 
 ```rust
-route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
+route.get("/users", users::index);
+route.get("/users/{user}", users::show);
 ```
 
-- `"/version"` is the path within the API group.
-- `async ||` starts an asynchronous closure. The empty pair of bars means
-  this handler takes no arguments.
-- `json!` builds a JSON value using the framework’s version constant.
-  `Json(...)` turns that value into an HTTP response.
-
-So why did we request `/api/version`? When the application starts,
+So why did we request `/api/users`? When the application starts,
 [main.rs](api/src/main.rs) calls `app::configure().run()`. In
 [src/app.rs](api/src/app.rs), look for these lines.
 
@@ -213,14 +226,47 @@ Ask Laravel which path it registered.
 docker compose exec api laravel route:list
 ```
 
-Look for `GET|HEAD` and `/api/version`. The [web routes](api/src/routes/web.rs)
-register `/` separately. The [welcome handler](api/src/http/handlers/welcome.rs)
-passes the same `laravel::VERSION` to the [React page](api/resources/js/pages/Welcome.tsx)
-through Inertia as `laravelVersion`.
+Look for `GET|HEAD` beside `/api/users` and `/api/users/{user}`.
+
+## Where is the controller?
+
+In PHP Laravel I’d put `index()` and `show(User $user)` on a
+[`UserController` class](https://laravel.com/php/docs/12.x/controllers#actions-handled-by-resource-controllers).
+In this Rust app, the [users module](api/src/http/handlers/users.rs) groups
+two async functions. Each function corresponds to one controller action.
+
+The line `pub mod users;` in [handlers/mod.rs](api/src/http/handlers/mod.rs)
+makes the module accessible to the routes. Notice that the route passes
+`users::index` without parentheses. Laravel calls the function when a request
+matches the route.
+
+```rust
+pub async fn index() -> laravel::Result<Json<Vec<User>>> {
+    let users = User::query().order_by(User::id).get().await?;
+
+    Ok(Json(users))
+}
+```
+
+Read the return type from the inside out. `Vec<User>` holds the list.
+`Json` turns it into a JSON array. `Result` accounts for a possible database
+error. The `.await` waits for the query and `?` passes any error back to Laravel.
+
+```rust
+pub async fn show(user: User) -> Json<User> {
+    Json(user)
+}
+```
+
+Where’s the query for a single user? Just like
+[route model binding in PHP](https://laravel.com/php/docs/12.x/routing#implicit-binding),
+Laravel resolves `{user}` before calling the handler. For `/api/users/1`,
+it looks up the user with ID `1`. If that row is missing, Laravel returns
+`404`. Otherwise, `show` receives the model and returns it as a JSON object.
 
 ## Try changing the URL
 
-What would happen if you changed `"/version"` to `"/framework"` in
+What would happen if you changed only `"/users"` to `"/members"` in
 [api/src/routes/api.rs](api/src/routes/api.rs)? Predict the new URL, make that
 one edit and run the [API test](api/tests/api.rs).
 
@@ -228,12 +274,12 @@ one edit and run the [API test](api/tests/api.rs).
 docker compose exec api cargo test --test api
 ```
 
-The test still requests `/api/version`, so its `.assert_ok()` check should
-fail with a 404. Change the test’s request to `/api/framework` and run it again.
-Leave `.assert_json(...)` alone. You changed only the URL, so the same check
-on the response body should pass.
+The two list tests still request `/api/users`, so they should fail with a
+404. The single-user tests should still pass. Change the two list requests
+to `/api/members` and run the tests again. The JSON assertions can stay
+exactly as they are.
 
-Restore both paths when you’re done and run the full suite.
+Restore the original paths in the routes and tests, then run the full suite.
 
 ```sh
 docker compose exec api cargo test -j 1
