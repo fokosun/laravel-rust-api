@@ -1,0 +1,17 @@
+services:
+  api:
+    build:
+      context: .
+      args:
+        LARAVEL_INSTALL_URL: https://laravel.com/install.sh
+    working_dir: /app/api
+    volumes:
+      - .:/app
+      - cargo_cache:/usr/local/cargo/registry
+    ports:
+      - "8000:8000"
+      - "5173:5173"
+    command: tail -f /dev/null
+
+volumes:
+  cargo_cache:
